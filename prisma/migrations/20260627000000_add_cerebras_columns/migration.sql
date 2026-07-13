@@ -1,0 +1,8 @@
+ALTER TABLE "Project"
+ADD COLUMN IF NOT EXISTS "aiProvider" TEXT NOT NULL DEFAULT 'openrouter';
+
+ALTER TABLE "Project"
+ADD COLUMN IF NOT EXISTS "groqApiKey" TEXT;
+
+ALTER TABLE "Project"
+ADD COLUMN IF NOT EXISTS "cerebrasApiKey" TEXT;

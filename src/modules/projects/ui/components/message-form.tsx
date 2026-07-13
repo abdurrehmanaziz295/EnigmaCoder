@@ -1,0 +1,164 @@
+import { z } from "zod";
+import { toast } from "sonner";
+import { useState } from "react";
+import { useForm } from "react-hook-form";
+import { useRouter } from "next/navigation";
+import { zodResolver } from "@hookform/resolvers/zod";
+import TextareaAutosize from "react-textarea-autosize";
+import { ArrowUpIcon, Loader2Icon } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+
+import { cn } from "@/lib/utils";
+import { useLocalStorage } from "@/hooks/use-local-storage";
+import { useTRPC } from "@/trpc/client";
+import { Button } from "@/components/ui/button";
+import { Form, FormField } from "@/components/ui/form";
+import {
+  DEFAULT_AI_PROVIDER,
+  resolveModelForProvider,
+} from "@/modules/projects/constants/ai-models";
+
+import { Usage } from "./usage";
+
+interface Props {
+  projectId: string;
+};
+
+const formSchema = z.object({
+  value: z.string()
+    .min(1, { message: "Value is required" })
+    .max(10000, { message: "Value is too long" }),
+})
+
+export const MessageForm = ({ projectId }: Props) => {
+  const trpc = useTRPC();
+  const router = useRouter();
+  const queryClient = useQueryClient();
+  const [provider] = useLocalStorage("selected_ai_provider", DEFAULT_AI_PROVIDER);
+  const [groqApiKey] = useLocalStorage("groq_api_key", "");
+  const [openrouterApiKey] = useLocalStorage("openrouter_api_key", "");
+  const [cerebrasApiKey] = useLocalStorage("cerebras_api_key", "");
+  const [customApiKey] = useLocalStorage("custom_api_key", "");
+  const [customBaseUrl] = useLocalStorage("custom_api_base_url", "http://localhost:11434/v1");
+  const [ollamaEndpoint] = useLocalStorage("ollama_endpoint", "http://localhost:11434/v1");
+  const [model] = useLocalStorage("selected_ai_model", "");
+
+  const { data: usage } = useQuery(trpc.usage.status.queryOptions());
+
+  const form = useForm<z.infer<typeof formSchema>>({
+    resolver: zodResolver(formSchema),
+    defaultValues: {
+      value: "",
+    },
+  });
+  
+  const createMessage = useMutation(trpc.messages.create.mutationOptions({
+    onSuccess: () => {
+      form.reset();
+      queryClient.invalidateQueries(
+        trpc.messages.getMany.queryOptions({ projectId }),
+      );
+      queryClient.invalidateQueries(
+        trpc.usage.status.queryOptions()
+      );
+    },
+    onError: (error) => {
+      toast.error(error.message);
+
+      if (error.data?.code === "TOO_MANY_REQUESTS") {
+        router.push("/pricing");
+      }
+    },
+  }));
+  
+  const onSubmit = (values: z.infer<typeof formSchema>) => {
+    createMessage.mutate({
+      value: values.value,
+      projectId,
+      aiProvider: provider,
+      groqApiKey: provider === "groq" ? groqApiKey || undefined : undefined,
+      openrouterApiKey:
+        provider === "openrouter" || provider === "custom" || provider === "bluesminds"
+          ? provider === "custom"
+            ? customApiKey || undefined
+            : openrouterApiKey || undefined
+          : undefined,
+      cerebrasApiKey: provider === "cerebras" ? cerebrasApiKey || undefined : undefined,
+      ollamaEndpoint: provider === "ollama" ? ollamaEndpoint || undefined : provider === "custom" ? customBaseUrl || undefined : undefined,
+      model: resolveModelForProvider(provider, model),
+    });
+  };
+  
+  const [isFocused, setIsFocused] = useState(false);
+  const isPending = createMessage.isPending;
+  const isButtonDisabled = isPending || !form.formState.isValid;
+  const showUsage = !!usage;
+
+  return (
+    <Form {...form}>
+      {showUsage && (
+        <Usage
+          points={usage.remainingPoints}
+          msBeforeNext={usage.msBeforeNext}
+        />
+      )}
+      <form
+        onSubmit={form.handleSubmit(onSubmit)}
+        className={cn(
+          "relative border p-4 pt-1 rounded-xl bg-sidebar dark:bg-sidebar transition-all",
+          isFocused && "shadow-xs",
+          showUsage && "rounded-t-none",
+        )}
+      >
+        <FormField
+          control={form.control}
+          name="value"
+          render={({ field }) => (
+              <TextareaAutosize
+                {...field}
+                disabled={isPending}
+                onFocus={() => setIsFocused(true)}
+                onBlur={() => setIsFocused(false)}
+              minRows={2}
+              maxRows={8}
+                className="pt-4 resize-none border-none w-full outline-none bg-transparent"
+                placeholder="What would you like to build?"
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    form.handleSubmit(onSubmit)(e);
+                  }
+                }}
+              />
+          )}
+        />
+        <div className="flex gap-x-2 items-end justify-between pt-2">
+          <div className="text-[10px] text-muted-foreground font-mono">
+            <kbd className="pointer-events-none inline-flex h-5 select-none items-center gap-1 rounded border bg-muted px-1.5 font-mono text-[10px] font-medium text-muted-foreground">
+              Enter
+            </kbd>
+            &nbsp;to send
+            <span className="mx-1">•</span>
+            <kbd className="pointer-events-none inline-flex h-5 select-none items-center gap-1 rounded border bg-muted px-1.5 font-mono text-[10px] font-medium text-muted-foreground">
+              Shift+Enter
+            </kbd>
+            &nbsp;for new line
+          </div>
+          <Button
+            disabled={isButtonDisabled}
+            className={cn(
+              "size-8 rounded-full",
+              isButtonDisabled && "bg-muted-foreground border"
+            )}
+          >
+            {isPending ? (
+              <Loader2Icon className="size-4 animate-spin" />
+            ) : (
+              <ArrowUpIcon />
+            )}
+          </Button>
+        </div>
+      </form>
+    </Form>
+  );
+};
